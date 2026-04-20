@@ -98,31 +98,28 @@ index 5cdd23202f60..a0e9b9d3c0fe 100644
                   int min_width,
                   int max_width,
 diff --git a/xen/arch/x86/domctl.c b/xen/arch/x86/domctl.c
-index 71ecb358085e..ad8fd7f5c1b5 100644
+index 71ecb358085e..b62065d1ef57 100644
 --- a/xen/arch/x86/domctl.c
 +++ b/xen/arch/x86/domctl.c
-@@ -151,6 +151,99 @@ void arch_get_domain_info(const struct domain *d,
+@@ -151,6 +151,84 @@ void arch_get_domain_info(const struct domain *d,
      info->gpaddr_bits = hap_paddr_bits;
  }
  
-+static int pci_access(struct domain *d,
-+                      uint16_t seg, uint8_t bus, uint8_t dev, uint8_t func,
++static int pci_access(struct domain *d, pci_sbdf_t sbdf,
 +                      uint8_t size, uint8_t dir, uint32_t pos, uint64_t *data)
 +{
 +    struct pci_dev *pdev;
 +    int rc = 0;
-+    pci_sbdf_t sbdf;
 +
 +    if ( is_hardware_domain(d) || is_control_domain(d) )
-+        return -EACCES;
++        return -EPERM;
 +
 +    if ( size != 1 && size != 2 && size != 4 && size != 8 )
-+        return -EFAULT;
-+
-+    if ( dir == 0 || dir & ~3 )
 +        return -EINVAL;
 +
-+    sbdf = PCI_SBDF(seg, bus, dev, func);
++    if ( dir == 0 || dir & ~(XEN_DOMCTL_pci_read | XEN_DOMCTL_pci_write) )
++        return -EINVAL;
++
 +    read_lock(&d->pci_lock);
 +    pdev = pci_get_pdev(d, sbdf);
 +
@@ -136,34 +133,28 @@ index 71ecb358085e..ad8fd7f5c1b5 100644
 +    {
 +        if ( !pdev_has_write_access(pdev, pos, size) )
 +        {
-+            rc = -EACCES;
++            rc = -EPERM;
 +        }
 +        else if ( size <= 4 )
 +        {
-+            rc = pci_conf_write_intercept(seg, sbdf.bdf, pos, size,
++            rc = pci_conf_write_intercept(sbdf.seg, sbdf.bdf, pos, size,
 +                                          (uint32_t *)data);
-+            if ( rc >= 0)
++            if ( rc >= 0 )
 +            {
 +                rc = 0;
-+                switch (size)
++                switch ( size )
 +                {
-+                case 1:
-+                    pci_conf_write8(sbdf, pos, (uint8_t) *data);
-+                    break;
-+                case 2:
-+                    pci_conf_write16(sbdf, pos, (uint16_t) *data);
-+                    break;
-+                case 4:
-+                    pci_conf_write32(sbdf, pos, (uint32_t) *data);
-+                    break;
++                case 1: pci_conf_write8 (sbdf, pos, *data); break;
++                case 2: pci_conf_write16(sbdf, pos, *data); break;
++                case 4: pci_conf_write32(sbdf, pos, *data); break;
 +                }
 +            }
 +        }
 +        else
 +        {
-+            if ( (rc = pci_conf_write_intercept(seg, sbdf.bdf, pos, 4,
++            if ( (rc = pci_conf_write_intercept(sbdf.seg, sbdf.bdf, pos, 4,
 +                                                (uint32_t *)data)) >= 0 &&
-+                 (rc = pci_conf_write_intercept(seg, sbdf.bdf, pos + 4, 4,
++                 (rc = pci_conf_write_intercept(sbdf.seg, sbdf.bdf, pos + 4, 4,
 +                                                ((uint32_t *)data) + 1)) >= 0 )
 +            {
 +                rc = 0;
@@ -175,17 +166,11 @@ index 71ecb358085e..ad8fd7f5c1b5 100644
 +
 +    if ( dir & XEN_DOMCTL_pci_read )
 +    {
-+        switch (size)
++        switch ( size )
 +        {
-+        case 1:
-+            *data = (uint64_t) pci_conf_read8(sbdf,  pos);
-+            break;
-+        case 2:
-+            *data = (uint64_t) pci_conf_read16(sbdf, pos);
-+            break;
-+        case 4:
-+            *data = (uint64_t) pci_conf_read32(sbdf, pos);
-+            break;
++        case 1: *data = pci_conf_read8 (sbdf, pos); break;
++        case 2: *data = pci_conf_read16(sbdf, pos); break;
++        case 4: *data = pci_conf_read32(sbdf, pos); break;
 +        case 8:
 +            *data = (uint64_t) pci_conf_read32(sbdf, pos);
 +            *data |= ((uint64_t) pci_conf_read32(sbdf, pos + 4)) << 32;
@@ -201,25 +186,24 @@ index 71ecb358085e..ad8fd7f5c1b5 100644
  static int do_vmtrace_op(struct domain *d, struct xen_domctl_vmtrace_op *op,
                           XEN_GUEST_HANDLE_PARAM(xen_domctl_t) u_domctl)
  {
-@@ -227,6 +320,26 @@ long arch_do_domctl(
+@@ -227,6 +305,25 @@ long arch_do_domctl(
  #endif
          break;
  
 +    case XEN_DOMCTL_pci_access:
 +    {
-+        struct xen_domctl_pci_access *data =
-+            &domctl->u.pci_access;
++        struct xen_domctl_pci_access *data = &domctl->u.pci_access;
 +
 +        ret = -EINVAL;
-+
 +        if ( data->pad0 || data->pad1 )
 +            break;
 +
-+        ret = pci_access(d, data->seg, data->bus,
-+                         data->dev, data->func, data->size, data->direction,
++        ret = pci_access(d, PCI_SBDF(data->seg, data->bus,
++                                     data->dev, data->func),
++                         data->size, data->direction,
 +                         data->pos, &data->data);
 +
-+        if ( !ret && data->direction & XEN_DOMCTL_pci_read)
++        if ( !ret && data->direction & XEN_DOMCTL_pci_read )
 +            copyback = true;
 +
 +        break;
@@ -229,7 +213,7 @@ index 71ecb358085e..ad8fd7f5c1b5 100644
      {
          unsigned int fp = domctl->u.ioport_permission.first_port;
 diff --git a/xen/drivers/passthrough/pci.c b/xen/drivers/passthrough/pci.c
-index 990acd1626cb..8ed51ca18218 100644
+index 990acd1626cb..543bb2d70bd3 100644
 --- a/xen/drivers/passthrough/pci.c
 +++ b/xen/drivers/passthrough/pci.c
 @@ -28,6 +28,7 @@
@@ -361,7 +345,7 @@ index 990acd1626cb..8ed51ca18218 100644
 +            /* avoids recursion */
 +            if ( test_bit(pos / 4, cap_starts) )
 +                break;
-+            set_bit(pos / 4, cap_starts);
++            __set_bit(pos / 4, cap_starts);
 +
 +            id = pci_conf_read8(pdev->sbdf, pos + PCI_CAP_LIST_ID);
 +
@@ -386,7 +370,7 @@ index 990acd1626cb..8ed51ca18218 100644
 +            /* avoids recursion */
 +            if ( test_bit(pos / 4, cap_starts) )
 +                break;
-+            set_bit(pos / 4, cap_starts);
++            __set_bit(pos / 4, cap_starts);
 +
 +            pos = PCI_EXT_CAP_NEXT(header);
 +            if ( pos < 0x100 )
