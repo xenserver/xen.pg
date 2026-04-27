@@ -28,10 +28,10 @@ Signed-off-by: Ross Lagerwall <ross.lagerwall@citrix.com>
 Signed-off-by: Frediano Ziglio <frediano.ziglio@cloud.com>
 
 diff --git a/tools/include/xenctrl.h b/tools/include/xenctrl.h
-index 610d0d32a13b..8c90fbc4e3b8 100644
+index 84d379107e29..5e4d541cc116 100644
 --- a/tools/include/xenctrl.h
 +++ b/tools/include/xenctrl.h
-@@ -1363,6 +1363,25 @@ int xc_domain_ioport_permission(xc_interface *xch,
+@@ -1375,6 +1375,25 @@ int xc_domain_ioport_permission(xc_interface *xch,
                                  uint32_t nr_ports,
                                  uint32_t allow_access);
  
@@ -58,10 +58,10 @@ index 610d0d32a13b..8c90fbc4e3b8 100644
                               uint32_t domid,
                               uint32_t pirq,
 diff --git a/tools/libs/ctrl/xc_domain.c b/tools/libs/ctrl/xc_domain.c
-index 7ccf848a06c6..f393ae0ad131 100644
+index 5cdd23202f60..a0e9b9d3c0fe 100644
 --- a/tools/libs/ctrl/xc_domain.c
 +++ b/tools/libs/ctrl/xc_domain.c
-@@ -1387,6 +1387,35 @@ int xc_domain_ioport_permission(xc_interface *xch,
+@@ -1410,6 +1410,35 @@ int xc_domain_ioport_permission(xc_interface *xch,
      return do_domctl(xch, &domctl);
  }
  
@@ -98,10 +98,10 @@ index 7ccf848a06c6..f393ae0ad131 100644
                   int min_width,
                   int max_width,
 diff --git a/xen/arch/x86/domctl.c b/xen/arch/x86/domctl.c
-index 61c52aa25d52..df5e467d9762 100644
+index 71ecb358085e..ad8fd7f5c1b5 100644
 --- a/xen/arch/x86/domctl.c
 +++ b/xen/arch/x86/domctl.c
-@@ -151,6 +151,105 @@ void arch_get_domain_info(const struct domain *d,
+@@ -151,6 +151,99 @@ void arch_get_domain_info(const struct domain *d,
      info->gpaddr_bits = hap_paddr_bits;
  }
  
@@ -123,18 +123,12 @@ index 61c52aa25d52..df5e467d9762 100644
 +        return -EINVAL;
 +
 +    sbdf = PCI_SBDF(seg, bus, dev, func);
-+    pcidevs_lock();
-+    pdev = pci_get_pdev(NULL, sbdf);
++    read_lock(&d->pci_lock);
++    pdev = pci_get_pdev(d, sbdf);
 +
 +    if ( !pdev )
 +    {
 +        rc = -ENXIO;
-+        goto out;
-+    }
-+
-+    if ( pdev->domain != d )
-+    {
-+        rc = -EACCES;
 +        goto out;
 +    }
 +
@@ -200,14 +194,14 @@ index 61c52aa25d52..df5e467d9762 100644
 +    }
 +
 +out:
-+    pcidevs_unlock();
++    read_unlock(&d->pci_lock);
 +    return rc;
 +}
 +
  static int do_vmtrace_op(struct domain *d, struct xen_domctl_vmtrace_op *op,
                           XEN_GUEST_HANDLE_PARAM(xen_domctl_t) u_domctl)
  {
-@@ -227,6 +326,26 @@ long arch_do_domctl(
+@@ -227,6 +320,26 @@ long arch_do_domctl(
  #endif
          break;
  
@@ -235,7 +229,7 @@ index 61c52aa25d52..df5e467d9762 100644
      {
          unsigned int fp = domctl->u.ioport_permission.first_port;
 diff --git a/xen/drivers/passthrough/pci.c b/xen/drivers/passthrough/pci.c
-index 0010db0c7c93..7b614b8bb064 100644
+index 990acd1626cb..8ed51ca18218 100644
 --- a/xen/drivers/passthrough/pci.c
 +++ b/xen/drivers/passthrough/pci.c
 @@ -28,6 +28,7 @@
@@ -246,7 +240,7 @@ index 0010db0c7c93..7b614b8bb064 100644
  #include <xen/radix-tree.h>
  #include <xen/softirq.h>
  #include <xen/tasklet.h>
-@@ -53,6 +54,8 @@ struct pci_seg {
+@@ -52,6 +53,8 @@ struct pci_seg {
  
  static DEFINE_RSPINLOCK(_pcidevs_lock);
  
@@ -255,7 +249,7 @@ index 0010db0c7c93..7b614b8bb064 100644
  /* Do not use, as it has no speculation barrier, use pcidevs_lock() instead. */
  void pcidevs_lock_unsafe(void)
  {
-@@ -337,6 +340,8 @@ static struct pci_dev *alloc_pdev(struct pci_seg *pseg, u8 bus, u8 devfn)
+@@ -336,6 +339,8 @@ static struct pci_dev *alloc_pdev(struct pci_seg *pseg, u8 bus, u8 devfn)
      arch_pci_init_pdev(pdev);
  
      rc = pdev_msi_init(pdev);
@@ -264,7 +258,7 @@ index 0010db0c7c93..7b614b8bb064 100644
      if ( rc )
      {
          xfree(pdev);
-@@ -456,6 +461,8 @@ static void free_pdev(struct pci_seg *pseg, struct pci_dev *pdev)
+@@ -457,6 +462,8 @@ static void free_pdev(struct pci_seg *pseg, struct pci_dev *pdev)
      if ( pdev->info.is_virtfn )
          list_del(&pdev->vf_list);
  
@@ -273,7 +267,7 @@ index 0010db0c7c93..7b614b8bb064 100644
      xfree(pdev);
  }
  
-@@ -1956,6 +1963,178 @@ int pci_iterate_devices(int (*handler)(struct pci_dev *pdev, void *arg),
+@@ -1894,6 +1901,178 @@ int pci_iterate_devices(int (*handler)(struct pci_dev *pdev, void *arg),
      return pci_segments_iterate(iterate_all, &iter) ?: iter.rc;
  }
  
@@ -453,10 +447,10 @@ index 0010db0c7c93..7b614b8bb064 100644
   * Local variables:
   * mode: C
 diff --git a/xen/include/public/domctl.h b/xen/include/public/domctl.h
-index 1228e0f5222f..e87ca16cd457 100644
+index fb759b3f09b7..962056cbde63 100644
 --- a/xen/include/public/domctl.h
 +++ b/xen/include/public/domctl.h
-@@ -414,6 +414,35 @@ struct xen_domctl_vcpuaffinity {
+@@ -417,6 +417,35 @@ struct xen_domctl_vcpuaffinity {
      struct xenctl_bitmap cpumap_soft;
  };
  
@@ -492,7 +486,7 @@ index 1228e0f5222f..e87ca16cd457 100644
  
  /*
   * XEN_DOMCTL_max_vcpus:
-@@ -1334,6 +1363,7 @@ struct xen_domctl {
+@@ -1358,6 +1387,7 @@ struct xen_domctl {
  #define XEN_DOMCTL_setvcpucontext                12
  #define XEN_DOMCTL_getvcpucontext                13
  #define XEN_DOMCTL_getvcpuinfo                   14
@@ -500,7 +494,7 @@ index 1228e0f5222f..e87ca16cd457 100644
  #define XEN_DOMCTL_max_vcpus                     15
  #define XEN_DOMCTL_scheduler_op                  16
  #define XEN_DOMCTL_setdomainhandle               17
-@@ -1425,6 +1455,7 @@ struct xen_domctl {
+@@ -1450,6 +1480,7 @@ struct xen_domctl {
          struct xen_domctl_vcpuaffinity      vcpuaffinity;
          struct xen_domctl_shadow_op         shadow_op;
          struct xen_domctl_max_mem           max_mem;
@@ -509,7 +503,7 @@ index 1228e0f5222f..e87ca16cd457 100644
          struct xen_domctl_getvcpuinfo       getvcpuinfo;
          struct xen_domctl_max_vcpus         max_vcpus;
 diff --git a/xen/include/xen/pci.h b/xen/include/xen/pci.h
-index 0be5c50991c5..a168678ac5a9 100644
+index 130c2a8c1a65..2a08a6f22394 100644
 --- a/xen/include/xen/pci.h
 +++ b/xen/include/xen/pci.h
 @@ -175,6 +175,8 @@ struct pci_dev {
@@ -521,7 +515,7 @@ index 0be5c50991c5..a168678ac5a9 100644
  };
  
  #define for_each_pdev(domain, pdev) \
-@@ -296,4 +298,7 @@ static inline int arch_pci_clean_pirqs(struct domain *d)
+@@ -293,4 +295,7 @@ static inline int arch_pci_clean_pirqs(struct domain *d)
  }
  #endif /* CONFIG_HVM */
  
