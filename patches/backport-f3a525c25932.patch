@@ -1,0 +1,101 @@
+From f3a525c25932cfa28b29e05c4f52b424c88d766c Mon Sep 17 00:00:00 2001
+From: Andrew Cooper <andrew.cooper3@citrix.com>
+Date: Tue, 8 Sep 2026 19:43:49 +0100
+Subject: x86/pci: Update pci_conf_write_intercept() to use pci_sbdf_t
+
+... rather than splitting across two parameters.
+
+No functional change.
+
+Signed-off-by: Andrew Cooper <andrew.cooper3@citrix.com>
+Reviewed-by: Jan Beulich <jbeulich@suse.com>
+Reviewed-by: Teddy Astie <teddy.astie@vates.tech>
+
+diff --git a/xen/arch/x86/include/asm/pci.h b/xen/arch/x86/include/asm/pci.h
+index 0b98081aeaa4..8d8e66928d7f 100644
+--- a/xen/arch/x86/include/asm/pci.h
++++ b/xen/arch/x86/include/asm/pci.h
+@@ -36,9 +36,8 @@ struct arch_pci_dev {
+     struct page_list_head pgtables_list;
+ };
+ 
+-int pci_conf_write_intercept(unsigned int seg, unsigned int bdf,
+-                             unsigned int reg, unsigned int size,
+-                             uint32_t *data);
++int pci_conf_write_intercept(
++    pci_sbdf_t sbdf, unsigned int reg, unsigned int size, uint32_t *data);
+ int pci_msi_conf_write_intercept(struct pci_dev *pdev, unsigned int reg,
+                                  unsigned int size, uint32_t *data);
+ bool pci_mmcfg_decode(unsigned long mfn, unsigned int *seg,
+diff --git a/xen/arch/x86/pci.c b/xen/arch/x86/pci.c
+index 34dce6d9bb2a..a6e7c694b697 100644
+--- a/xen/arch/x86/pci.c
++++ b/xen/arch/x86/pci.c
+@@ -72,11 +72,9 @@ void pci_conf_write(uint32_t cf8, uint8_t offset, uint8_t bytes, uint32_t data)
+     spin_unlock_irqrestore(&pci_config_lock, flags);
+ }
+ 
+-int pci_conf_write_intercept(unsigned int seg, unsigned int bdf,
+-                             unsigned int reg, unsigned int size,
+-                             uint32_t *data)
++int pci_conf_write_intercept(
++    pci_sbdf_t sbdf, unsigned int reg, unsigned int size, uint32_t *data)
+ {
+-    pci_sbdf_t sbdf = PCI_SBDF(seg, bdf);
+     struct pci_dev *pdev;
+     int rc = xsm_pci_config_permission(XSM_HOOK, current->domain, sbdf.sbdf,
+                                        reg, reg + size - 1, 1);
+diff --git a/xen/arch/x86/pv/emul-priv-op.c b/xen/arch/x86/pv/emul-priv-op.c
+index b021c8a6577e..6a4d8cf18167 100644
+--- a/xen/arch/x86/pv/emul-priv-op.c
++++ b/xen/arch/x86/pv/emul-priv-op.c
+@@ -227,7 +227,7 @@ static bool admin_io_okay(unsigned int port, unsigned int bytes,
+ static bool pci_cfg_ok(struct domain *currd, unsigned int start,
+                        unsigned int size, uint32_t *write)
+ {
+-    uint32_t machine_bdf;
++    pci_sbdf_t sbdf = {}; /* Seg always 0 for IO port CFG accesses. */
+ 
+     if ( !is_hardware_domain(currd) )
+         return false;
+@@ -235,12 +235,12 @@ static bool pci_cfg_ok(struct domain *currd, unsigned int start,
+     if ( !CF8_ENABLED(currd->arch.pci_cf8) )
+         return true;
+ 
+-    machine_bdf = CF8_BDF(currd->arch.pci_cf8);
++    sbdf.bdf = CF8_BDF(currd->arch.pci_cf8);
+     if ( write )
+     {
+         const unsigned long *ro_map = pci_get_ro_map(0);
+ 
+-        if ( ro_map && test_bit(machine_bdf, ro_map) )
++        if ( ro_map && test_bit(sbdf.bdf, ro_map) )
+             return false;
+     }
+     start |= CF8_ADDR_LO(currd->arch.pci_cf8);
+@@ -258,9 +258,9 @@ static bool pci_cfg_ok(struct domain *currd, unsigned int start,
+     }
+ 
+     return !write ?
+-           xsm_pci_config_permission(XSM_HOOK, currd, machine_bdf,
++           xsm_pci_config_permission(XSM_HOOK, currd, sbdf.sbdf,
+                                      start, start + size - 1, 0) == 0 :
+-           pci_conf_write_intercept(0, machine_bdf, start, size, write) >= 0;
++           pci_conf_write_intercept(sbdf, start, size, write) >= 0;
+ }
+ 
+ static uint32_t guest_io_read(unsigned int port, unsigned int bytes,
+diff --git a/xen/arch/x86/pv/ro-page-fault.c b/xen/arch/x86/pv/ro-page-fault.c
+index 7652c45ec23b..00d500cabf62 100644
+--- a/xen/arch/x86/pv/ro-page-fault.c
++++ b/xen/arch/x86/pv/ro-page-fault.c
+@@ -328,8 +328,7 @@ static int cf_check mmcfg_intercept_write(
+     }
+ 
+     offset &= 0xfff;
+-    if ( pci_conf_write_intercept(mmio_ctxt->sbdf.seg, mmio_ctxt->sbdf.bdf,
+-                                  offset, bytes, p_data) >= 0 )
++    if ( pci_conf_write_intercept(mmio_ctxt->sbdf, offset, bytes, p_data) >= 0 )
+         pci_mmcfg_write(mmio_ctxt->sbdf, offset, bytes, *(uint32_t *)p_data);
+ 
+     return X86EMUL_OKAY;
