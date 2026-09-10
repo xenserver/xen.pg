@@ -5,7 +5,7 @@
 
 # Hypervisor release.  Should match the tag in the repository and would be in
 # the Release field if it weren't for the %%{xsrel} automagic.
-%global hv_rel 3
+%global hv_rel 4
 
 # Full hash from the HEAD commit of this repo during processing, usually
 # provided by the environment.  Default to ??? if not set.
@@ -919,6 +919,9 @@ fi
 %{?_cov_results_package}
 
 %changelog
+* Thu Sep 10 2026 Andrew Cooper <andrew.cooper3@citrix.com> - 4.21.2-4
+- Fix microcode hang on Granite Rapids systems by blocking unsafe blobs
+
 * Thu Aug 27 2026 Andrew Cooper <andrew.cooper3@citrix.com> - 4.21.2-3
 - Fixes for:
   - XSA-509 CVE-2026-62437
