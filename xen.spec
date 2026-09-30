@@ -5,7 +5,7 @@
 
 # Hypervisor release.  Should match the tag in the repository and would be in
 # the Release field if it weren't for the %%{xsrel} automagic.
-%global hv_rel 4
+%global hv_rel 5
 
 # Full hash from the HEAD commit of this repo during processing, usually
 # provided by the environment.  Default to ??? if not set.
@@ -919,6 +919,14 @@ fi
 %{?_cov_results_package}
 
 %changelog
+* Wed Sep 30 2026 Andrew Cooper <andrew.cooper3@citrix.com> - 4.21.2-5
+- Fixes for:
+  - XSA-515 CVE-2026-79608
+  - XSA-516 CVE-2026-79609
+  - XSA-517 CVE-2026-79610
+  - XSA-518 CVE-2026-79611
+- Add support for Viridian Synthetic Timer Direct mode
+
 * Thu Sep 10 2026 Andrew Cooper <andrew.cooper3@citrix.com> - 4.21.2-4
 - Fix microcode hang on Granite Rapids systems by blocking unsafe blobs
 
