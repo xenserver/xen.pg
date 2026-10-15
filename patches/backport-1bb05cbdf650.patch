@@ -1,0 +1,46 @@
+From 1bb05cbdf6505ba7b47c0c54ab95de6d8baea3ef Mon Sep 17 00:00:00 2001
+From: Teddy Astie <teddy.astie@vates.tech>
+Date: Thu, 1 Oct 2026 09:58:37 +0200
+Subject: x86/vmx: Avoid pausing on HVM_PARAM_IDENT_PT in additional cases
+
+When settings HVM_PARAM_IDENT_PT, skip domain pausing when :
+- there is no vcpu
+- unrestricted guest capability is used
+
+Signed-off-by: Teddy Astie <teddy.astie@vates.tech>
+Reviewed-by: Jan Beulich <jbeulich@suse.com>
+
+diff --git a/xen/arch/x86/hvm/hvm.c b/xen/arch/x86/hvm/hvm.c
+index 4fe1c5fa1627..960c5e398190 100644
+--- a/xen/arch/x86/hvm/hvm.c
++++ b/xen/arch/x86/hvm/hvm.c
+@@ -4297,14 +4297,23 @@ static int hvm_set_param(struct domain *d, uint32_t index, uint64_t value)
+         break;
+     case HVM_PARAM_IDENT_PT:
+         /*
+-         * Only actually required for VT-x lacking unrestricted_guest
+-         * capabilities.  Short circuit the pause if possible.
++         * IDENT_PT is needed only for Nehalem-era VT-x, where EPT is
++         * available but Unrestricted Guest is not.
++         *
++         * The identity pagetable is configured by the toolstack or hvmloader,
++         * and the param needs to move in the migration stream in case the VM
++         * lands on an EPT && !Unrestricted system.
++         *
++         * Nothing, besides recording the value, needs to happen other than
++         * for VT-x EPT && !Unrestricted VMs.
++         *
++         * TODO: Unrestricted Guest should be a domain property not a vCPU
++         * property.
+          */
+-        if ( !paging_mode_hap(d) || !cpu_has_vmx )
+-        {
+-            d->arch.hvm.params[index] = value;
++        v = domain_vcpu(d, 0);
++        if ( !using_vmx() || paging_mode_shadow(d) || !v ||
++             vmx_unrestricted_guest(v) )
+             break;
+-        }
+ 
+         /*
+          * Update GUEST_CR3 in each VMCS to point at identity map.
