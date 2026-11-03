@@ -51,7 +51,7 @@ BuildRequires: python3-rpm-macros
         }
     else
         deps = {
-            'binutils',
+            'binutils >= 2.46',
             'gcc'
         }
     end

@@ -1,0 +1,167 @@
+Check the generated PE file
+
+Since toolchains have historically produced buggy binaries and these bugs can
+result in subtle issues, check the generated PE binary contains the expected
+checksum, sections, and section flags.
+
+In particular:
+* To meet the UEFI memory mitigation requirements, .text must be read-only
+  and contain code, not data
+* .rodata must be writable since some of it is written during initialization.
+* relocations should not be discarded otherwise we won't be able to undo
+  relocations for EFI.
+
+Signed-off-by: Ross Lagerwall <ross.lagerwall@citrix.com>
+diff --git a/xen/arch/x86/Makefile b/xen/arch/x86/Makefile
+index e1458b4ba50d..cb5bfdf5a144 100644
+--- a/xen/arch/x86/Makefile
++++ b/xen/arch/x86/Makefile
+@@ -245,6 +245,7 @@ ifeq ($(CONFIG_DEBUG_INFO),y)
+ 	$(if $(filter --strip-debug,$(EFI_LDFLAGS)),:$(space))$(OBJCOPY) -O elf64-x86-64 $@.tmp $@.elf
+ 	$(if $(filter --strip-debug,$(EFI_LDFLAGS)),:$(space))$(STRIP) $@.tmp
+ endif
++	$(PYTHON) $(srctree)/tools/check-pe.py $@.tmp
+ 	rm -f $(dot-target).[0-9]* $(@D)/..$(@F).[0-9]*
+ 	mv -f $@.tmp $@
+ ifeq ($(CONFIG_XEN_IBT),y)
+diff --git a/xen/tools/check-pe.py b/xen/tools/check-pe.py
+new file mode 100644
+index 000000000000..93fe9a837812
+--- /dev/null
++++ b/xen/tools/check-pe.py
+@@ -0,0 +1,135 @@
++from dataclasses import dataclass
++import struct
++import sys
++
++# PE/COFF definitions
++DOS_HEADER_PE_POINTER = 0x3c
++
++FILE_HEADER_LEN = 20
++FILE_HEADER_NO_SECTIONS = 0x6
++FILE_HEADER_SYMTAB = 0xc
++FILE_HEADER_NO_SYMBOLS = 0x10
++FILE_HEADER_SIZEOF_OPTIONAL_HEADERS = 0x14
++SYMBOL_SIZE = 0x12
++OPTIONAL_HEADERS_CHECKSUM_OFFSET = 0x40
++SECTION_LEN = 0x28
++SECTION_CHARACTERISTICS_OFFSET = 0x24
++
++# section flags
++IMAGE_SCN_CNT_CODE = F_CODE = 0x20
++IMAGE_SCN_CNT_INITIALIZED_DATA = F_INIT_DATA = 0x40
++IMAGE_SCN_CNT_UNINITIALIZED_DATA = F_UNINIT_DATA = 0x80
++IMAGE_SCN_MEM_EXECUTE = F_X = 0x20000000
++IMAGE_SCN_MEM_READ = F_R = 0x40000000
++IMAGE_SCN_MEM_WRITE = F_W = 0x80000000
++
++@dataclass
++class SectionDef:
++    flags: int
++    seen: bool = False
++
++expected = {
++    # To meet the UEFI memory mitigation requirements, .text must be read-only
++    # and contain code, not data
++    '.text':             SectionDef(F_CODE|F_R|F_X),
++
++    # Must be writable since it is written to during initialization
++    # to undo relocations.
++    '.rodata':           SectionDef(F_INIT_DATA|F_R|F_W),
++
++    # Relocations should not be discarded otherwise we won't be able to undo
++    # relocations for EFI
++    '.reloc':            SectionDef(F_INIT_DATA|F_R),
++
++    '.buildid':          SectionDef(F_INIT_DATA|F_R),
++    '.sbat':             SectionDef(F_R),
++    '.bss':              SectionDef(F_UNINIT_DATA|F_R|F_W),
++    '.data':             SectionDef(F_INIT_DATA|F_R|F_W),
++    '.init.data':        SectionDef(F_INIT_DATA|F_R|F_W),
++    '.init.text':        SectionDef(F_CODE|F_R|F_X),
++    '.data.read_mostly': SectionDef(F_INIT_DATA|F_R|F_W),
++}
++
++
++def pe_checksum(data):
++    pe_offset = struct.unpack_from('<I', data, DOS_HEADER_PE_POINTER)[0]
++    checksum_offset = pe_offset + 4 + FILE_HEADER_LEN + OPTIONAL_HEADERS_CHECKSUM_OFFSET
++    d = data[0:checksum_offset] + b'\x00' * 4 + data[checksum_offset + 4:]
++    if len(d) % 2:
++        d.append(0)
++
++    sum = 0
++    for x in struct.iter_unpack('<H', d):
++        sum += x[0]
++        sum = (sum + (sum >> 16)) & 0xffff
++
++    return sum + len(data)
++
++
++def get_name(data, pe_offset, section_offset):
++    # The section name may be up to 8 characters, padded with NUL if needed
++    # If it is longer, the name will be /<int> where int is an offset into the
++    # string table.
++
++    name = struct.unpack_from('8s', data, section_offset)[0]
++    name = name.rstrip(b'\0').decode()
++    if not name.startswith('/'):
++        return name
++
++    symtab = struct.unpack_from('<I', data, pe_offset + FILE_HEADER_SYMTAB)[0]
++    num_symbols = struct.unpack_from('<I', data, pe_offset + FILE_HEADER_NO_SYMBOLS)[0]
++    strtab = symtab + num_symbols * SYMBOL_SIZE
++    stroffset = strtab + int(name[1:])
++    name = data[stroffset:].split(b'\0')[0].decode()
++
++    return name
++
++
++def check(data):
++    pe_offset = struct.unpack_from('<I', data, DOS_HEADER_PE_POINTER)[0]
++    checksum_offset = pe_offset + 4 + FILE_HEADER_LEN + OPTIONAL_HEADERS_CHECKSUM_OFFSET
++    file_checksum = struct.unpack_from('<I', data, checksum_offset)[0]
++
++    computed_checksum = pe_checksum(data)
++    if file_checksum != computed_checksum:
++        print(f'PE checksum incorrect: computed {computed_checksum:#x}, file {file_checksum:#x}')
++        return False
++
++    ret = True
++    num_sections = struct.unpack_from('<H', data, pe_offset + FILE_HEADER_NO_SECTIONS)[0]
++    sections_offset = (pe_offset + 4 + FILE_HEADER_LEN +
++                       struct.unpack_from('<H', data,
++                                          pe_offset + FILE_HEADER_SIZEOF_OPTIONAL_HEADERS)[0])
++
++    for section_index in range(num_sections):
++        section_offset = sections_offset + section_index * SECTION_LEN
++        flags_offset = section_offset + SECTION_CHARACTERISTICS_OFFSET
++        name = get_name(data, pe_offset, section_offset)
++        flags = struct.unpack_from('<I', data, flags_offset)[0]
++
++        if name in expected:
++            expected[name].seen = True
++            if flags != expected[name].flags:
++                print(f'Unexpected flags for {name}, got {flags:#x} expected {expected[name].flags:#x}')
++                ret = False
++        else:
++            print(f'Unexpected section present: {name}')
++            ret = False
++
++    for name in expected:
++        if not expected[name].seen:
++            print(f'Expected section not present: {name}')
++            ret = False
++
++    return ret
++
++if __name__ == '__main__':
++    if len(sys.argv) != 2:
++        print(f'usage: {sys.argv[0]} <pe-binary>')
++        sys.exit(1)
++
++    with open(sys.argv[1], 'rb') as f:
++        data = bytearray(f.read())
++        success = check(data)
++
++    sys.exit(0 if success else 2)
