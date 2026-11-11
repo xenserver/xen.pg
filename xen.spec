@@ -5,7 +5,7 @@
 
 # Hypervisor release.  Should match the tag in the repository and would be in
 # the Release field if it weren't for the %%{xsrel} automagic.
-%global hv_rel 8
+%global hv_rel 9
 
 # Full hash from the HEAD commit of this repo during processing, usually
 # provided by the environment.  Default to ??? if not set.
@@ -919,6 +919,9 @@ fi
 %{?_cov_results_package}
 
 %changelog
+* Wed Nov 11 2026 Lin Liu <Lin.Liu01@cloud.com> - 4.21.2-9
+- Fix a credit1 scheduler accounting leak when pausing or shutting down VMs
+
 * Thu Nov 05 2026 Andrew Cooper <andrew.cooper3@citrix.com> - 4.21.2-8
 - Correction to XSA-525 fix
 
