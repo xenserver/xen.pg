@@ -101,45 +101,8 @@ index cf0b2ec59644..34297e031644 100644
   out_unlock:
      page_unlock(page);
   out_put:
-diff --git a/xen/arch/x86/pv/mm.h b/xen/arch/x86/pv/mm.h
-index bfee0feb7b21..ff80b3de4939 100644
---- a/xen/arch/x86/pv/mm.h
-+++ b/xen/arch/x86/pv/mm.h
-@@ -64,16 +64,20 @@ static inline intpte_t paging_cmpxchg_guest_entry(
- 
- #define PTE_UPDATE_PRESERVE_AD  (1u << 0)
- #define PTE_UPDATE_NO_TRANSLATE (1u << 1)
-+#define PTE_UPDATE_SWAP         (1u << 2)
- 
- /*
-  * How to write an entry to the guest pagetables.
-  */
--static inline void update_intpte(intpte_t *p, intpte_t old, intpte_t new,
--                                 mfn_t mfn, struct vcpu *v, unsigned int flags)
-+static inline intpte_t update_intpte(intpte_t *p, intpte_t old, intpte_t new,
-+                                     mfn_t mfn, struct vcpu *v, unsigned int flags)
- {
- #ifndef PTE_UPDATE_WITH_CMPXCHG
--    if ( !(flags & PTE_UPDATE_PRESERVE_AD) )
-+    if ( !(flags & (PTE_UPDATE_PRESERVE_AD|PTE_UPDATE_SWAP)) )
-+    {
-         paging_write_guest_entry(v, p, new, mfn);
-+        return 0;
-+    }
-     else
- #endif
-     {
-@@ -94,6 +98,8 @@ static inline void update_intpte(intpte_t *p, intpte_t old, intpte_t new,
- 
-             old = t;
-         }
-+
-+        return old;
-     }
- }
- 
 diff --git a/xen/common/grant_table.c b/xen/common/grant_table.c
-index 75433f260eec..d0c162bf3acc 100644
+index 4ca80d4d0395..a1b4ef8c2321 100644
 --- a/xen/common/grant_table.c
 +++ b/xen/common/grant_table.c
 @@ -262,6 +262,7 @@ struct gnttab_unmap_common {
@@ -175,7 +138,7 @@ index 75433f260eec..d0c162bf3acc 100644
          gnttab_flush_tlb(ld);
      }
  
-@@ -1423,6 +1433,8 @@ unmap_common(
+@@ -1429,6 +1439,8 @@ unmap_common(
      ld = current->domain;
      lgt = ld->grant_table;
  
@@ -184,7 +147,7 @@ index 75433f260eec..d0c162bf3acc 100644
      if ( unlikely(op->handle >= lgt->maptrack_limit) )
      {
          gdprintk(XENLOG_INFO, "Bad d%d handle %#x\n",
-@@ -1525,7 +1537,7 @@ unmap_common(
+@@ -1531,7 +1543,7 @@ unmap_common(
      {
          if ( (rc = replace_grant_host_mapping(op->host_addr,
                                                op->mfn, op->new_addr,
@@ -193,7 +156,7 @@ index 75433f260eec..d0c162bf3acc 100644
              goto act_release_out;
  
          map->flags &= ~GNTMAP_host_map;
-@@ -1700,28 +1712,42 @@ static long
+@@ -1706,28 +1718,42 @@ static long
  gnttab_unmap_grant_ref(
      XEN_GUEST_HANDLE_PARAM(gnttab_unmap_grant_ref_t) uop, unsigned int count)
  {
@@ -239,7 +202,7 @@ index 75433f260eec..d0c162bf3acc 100644
          for ( i = 0; i < partial_done; i++ )
              unmap_common_complete(&common[i]);
  
-@@ -4457,6 +4483,12 @@ static void cf_check gnttab_usage_print_all(unsigned char key)
+@@ -4459,6 +4485,12 @@ static void cf_check gnttab_usage_print_all(unsigned char key)
  
      rcu_read_unlock(&domlist_read_lock);
  

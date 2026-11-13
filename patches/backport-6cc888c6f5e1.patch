@@ -1,0 +1,52 @@
+From 6cc888c6f5e1cf7177650c8882ceb531b6a37e5b Mon Sep 17 00:00:00 2001
+From: Kevin Lampis <kevin.lampis@citrix.com>
+Date: Thu, 12 Nov 2026 10:00:00 +0000
+Subject: x86: extend update_intpte() to support atomic get-and-update
+
+The update_intpte() now accepts a new swap flag and if set
+returns the old pte value.
+
+No functional change for existing callers.
+
+Signed-off-by: Kevin Lampis <kevin.lampis@citrix.com>
+Reviewed-by: Andrew Cooper <andrew.cooper3@citrix.com>
+
+diff --git a/xen/arch/x86/pv/mm.h b/xen/arch/x86/pv/mm.h
+index bfee0feb7b21..4016dd1087ba 100644
+--- a/xen/arch/x86/pv/mm.h
++++ b/xen/arch/x86/pv/mm.h
+@@ -64,16 +64,22 @@ static inline intpte_t paging_cmpxchg_guest_entry(
+ 
+ #define PTE_UPDATE_PRESERVE_AD  (1u << 0)
+ #define PTE_UPDATE_NO_TRANSLATE (1u << 1)
++#define PTE_UPDATE_SWAP         (1u << 2)
+ 
+ /*
+  * How to write an entry to the guest pagetables.
++ * If the SWAP flag is set then does an atomic swap and returns the old PTE
++ * value.
+  */
+-static inline void update_intpte(intpte_t *p, intpte_t old, intpte_t new,
+-                                 mfn_t mfn, struct vcpu *v, unsigned int flags)
++static inline intpte_t update_intpte(intpte_t *p, intpte_t old, intpte_t new,
++                                     mfn_t mfn, struct vcpu *v, unsigned int flags)
+ {
+ #ifndef PTE_UPDATE_WITH_CMPXCHG
+-    if ( !(flags & PTE_UPDATE_PRESERVE_AD) )
++    if ( !(flags & (PTE_UPDATE_PRESERVE_AD|PTE_UPDATE_SWAP)) )
++    {
+         paging_write_guest_entry(v, p, new, mfn);
++        return 0;
++    }
+     else
+ #endif
+     {
+@@ -95,6 +101,8 @@ static inline void update_intpte(intpte_t *p, intpte_t old, intpte_t new,
+             old = t;
+         }
+     }
++
++    return old;
+ }
+ 
+ /*
