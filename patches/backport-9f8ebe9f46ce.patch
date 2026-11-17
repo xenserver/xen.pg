@@ -1,0 +1,135 @@
+From 9f8ebe9f46ce80066cb9d17dbe30422d4d40a19b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roger=20Pau=20Monn=C3=A9?= <roger.pau@citrix.com>
+Date: Wed, 15 Jul 2026 07:22:04 +0100
+Subject: x86/efi: Discard multiboot and PVH entrypoints in xen.efi
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Multiboot and PVH booting are not supported for EFI, hence discards them in
+the linker script when doing a EFI build.
+
+That removes some relocations that otherwise appear due to the usage of the
+start and __efi64_mb2_start symbols in the multiboot2 header.  This is a
+prerequisite to make Xen compatible with the Microsoft UEFI signing
+requirements.
+
+Section discarding is not done updating DISCARD_SECTIONS definition as the
+change is specific for x86.
+
+No functional change intended.
+
+Signed-off-by: Roger Pau Monné <roger.pau@citrix.com>
+Signed-off-by: Frediano Ziglio <frediano.ziglio@citrix.com>
+Reviewed-by: Jan Beulich <jbeulich@suse.com>
+Acked-by: Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>
+
+diff --git a/docs/hypervisor-guide/x86/how-xen-boots.rst b/docs/hypervisor-guide/x86/how-xen-boots.rst
+index 8b3229005cca..b6d852050a0c 100644
+--- a/docs/hypervisor-guide/x86/how-xen-boots.rst
++++ b/docs/hypervisor-guide/x86/how-xen-boots.rst
+@@ -82,12 +82,6 @@ When a PEI-capable toolchain is found, the objects are linked together and a
+ PE32+ binary is created.  It can be run directly from the EFI shell, and has
+ ``efi_start`` as its entry symbol.
+ 
+-.. note::
+-
+-   xen.efi does contain all MB1/MB2/PVH tags included in the rest of the
+-   build.  However, entry via anything other than the EFI64 protocol is
+-   unsupported, and won't work.
+-
+ 
+ Boot
+ ----
+diff --git a/xen/arch/x86/boot/head.S b/xen/arch/x86/boot/head.S
+index 77bb7a9e2191..ebdc562207b6 100644
+--- a/xen/arch/x86/boot/head.S
++++ b/xen/arch/x86/boot/head.S
+@@ -126,7 +126,7 @@ multiboot2_header:
+         .size multiboot2_header, . - multiboot2_header
+         .type multiboot2_header, @object
+ 
+-        .section .init.rodata, "a", @progbits
++        .section .init.rodata.multiboot, "a", @progbits
+ 
+ .Lbad_cpu_msg: .asciz "ERR: Not a 64-bit CPU!"
+ .Lbad_ldr_msg: .asciz "ERR: Not a Multiboot bootloader!"
+@@ -135,8 +135,7 @@ multiboot2_header:
+ .Lbag_alg_msg: .asciz "ERR: Xen must be loaded at a 2Mb boundary!"
+ .Lno_nx_msg:   .asciz "ERR: Not an NX-capable CPU!"
+ 
+-        .section .init.data, "aw", @progbits
+-        .subsection 1 /* Put data here after the page tables (in x86_64.S). */
++        .section .init.data.multiboot, "aw", @progbits
+         .align 4
+ 
+         .word   0
+@@ -152,7 +151,7 @@ vga_text_buffer:
+ efi_platform:
+         .byte   0
+ 
+-        .section .init.text, "ax", @progbits
++        .section .init.multiboot, "ax", @progbits
+ 
+ early_error: /* Here to improve the disassembly. */
+ 
+@@ -710,6 +709,7 @@ trampoline_setup:
+         /* Jump into the relocated trampoline. */
+         lret
+ 
++        .section .init.text, "ax", @progbits
+ ENTRY(trampoline_start)
+ #include "trampoline.S"
+ ENTRY(trampoline_end)
+diff --git a/xen/arch/x86/xen.lds.S b/xen/arch/x86/xen.lds.S
+index abd3ef2ae2b6..1c8d46f53d5d 100644
+--- a/xen/arch/x86/xen.lds.S
++++ b/xen/arch/x86/xen.lds.S
+@@ -57,6 +57,10 @@ SECTIONS
+   __image_base__ = .;
+ #else
+   . = __image_base__;
++  /DISCARD/ : {
++    *(.text.header)
++    *(.init.*multiboot)
++  }
+ #endif
+ 
+ #if 0
+@@ -204,6 +208,7 @@ SECTIONS
+   DECL_SECTION(.init.text) {
+ #endif
+        _sinittext = .;
++       *(.init.multiboot)
+        *(.init.text)
+        *(.text.startup)
+        _einittext = .;
+@@ -229,6 +234,7 @@ SECTIONS
+        *(.init.rodata.cf_clobber)
+        __initdata_cf_clobber_end = .;
+ 
++       *(.init.rodata.multiboot)
+        *(.init.rodata)
+        *(.init.rodata.*)
+ 
+@@ -243,6 +249,7 @@ SECTIONS
+        *(.initcall1.init)
+        __initcall_end = .;
+ 
++       *(.init.data.multiboot)
+        *(.init.data)
+        *(.init.data.rel)
+        *(.init.data.rel.*)
+diff --git a/xen/tools/combine_two_binaries.py b/xen/tools/combine_two_binaries.py
+index 581e57cbc06b..5f0433dcade1 100755
+--- a/xen/tools/combine_two_binaries.py
++++ b/xen/tools/combine_two_binaries.py
+@@ -33,7 +33,7 @@ parser.add_argument('--map', dest='mapfile',
+ parser.add_argument('--exports', dest='exports',
+                     help='Symbols to export')
+ parser.add_argument('--section-header', dest='section_header',
+-                    default='.section .init.text, "ax", @progbits',
++                    default='.section .init.multiboot, "ax", @progbits',
+                     help='Section header declaration')
+ parser.add_argument('-v', '--verbose',
+                     action='store_true')
