@@ -1,0 +1,71 @@
+From 4565af21821a005e8b2e39871c13a4c81c7fb736 Mon Sep 17 00:00:00 2001
+From: Roger Pau Monne <roger@xenproject.org>
+Date: Thu, 12 Nov 2026 12:25:40 +0100
+Subject: x86/mm: prevent replacing special p2m entries
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The current logic in both p2m_add_foreign() and xenmem_add_to_physmap_one()
+allows replacing special p2m types, that should otherwise only be
+established/cleaned up via special accessors.
+
+When the backing page for a foreign p2m-type mapping only has one reference
+left, the put_page() in p2m_entry_modify() will free the page ahead of it
+being flushed from the p2m and the IOMMU TLBs.  This can be triggered with
+IOREQ servers, and requires a domain that has privileges over another one
+(ie: a stubdom).  Such a domain would create an IOREQ server, map it using
+XENMEM_acquire_resource (which creates a p2m_map_foreign p2m entry),
+destroy the IOREQ server, and afterwards map something over the IOREQ
+entries using XENMEM_add_to_physmap{,_batch}.  At this point the removal
+from the p2m will trigger an assert in p2m_entry_modify() on debug builds,
+or in releases < 4.22 free the page before the TLBs are flushed.
+
+Something similar can also happen with grant mappings: entries being
+replaced using p2m_add_foreign() or xenmem_add_to_physmap_one() will then
+fail when attempting to be cleaned up by replace_grant_host_mapping().
+However that only affects the domain itself, and is no worse than what a
+grant-mapping domain can already do to the grant source.
+
+Note that p2m_add_page() already refuses to replace p2m entries of special
+types.  This extends the behavior to other memory hypercalls, which will
+change their existing behavior.  It's expected that well-behaved domains
+will not attempt to use such overwrites of special p2m entries.
+
+Fixes: b37d30c8fc52 ("Mapping grant references into HVM guests, take 2")
+Fixes: 0537d246f8db ("mm: add 'is_special_page' inline function")
+Signed-off-by: Roger Pau Monné <roger@xenproject.org>
+Reviewed-by: Jan Beulich <jbeulich@suse.com>
+
+diff --git a/xen/arch/x86/mm/p2m.c b/xen/arch/x86/mm/p2m.c
+index 578d00ee3093..0aa1647fa2f7 100644
+--- a/xen/arch/x86/mm/p2m.c
++++ b/xen/arch/x86/mm/p2m.c
+@@ -1962,6 +1962,13 @@ static int p2m_add_foreign(struct domain *tdom, unsigned long fgfn,
+         goto put_both;
+     }
+ 
++    /* Special p2m slots must be cleaned up via special accessors. */
++    if ( p2m_is_special(p2mt_prev) )
++    {
++        rc = -EPERM;
++        goto put_both;
++    }
++
+     if ( mfn_valid(prev_mfn) )
+     {
+         if ( is_special_page(mfn_to_page(prev_mfn)) )
+@@ -2104,8 +2111,11 @@ int xenmem_add_to_physmap_one(
+         goto put_all;
+     }
+ 
+-    /* Remove previously mapped page if it was present. */
+-    if ( p2mt == p2m_mmio_direct )
++    /*
++     * Remove previously mapped page if it was present.  Special p2m slots must
++     * be cleaned up via special accessors.
++     */
++    if ( p2m_is_special(p2mt) )
+         rc = -EPERM;
+     else if ( mfn_valid(prev_mfn) )
+     {
