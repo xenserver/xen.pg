@@ -1,0 +1,65 @@
+From e92e2a4fdde726c6f025c10d627398de7a33eac1 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Roger=20Pau=20Monn=C3=A9?= <roger@xenproject.org>
+Date: Thu, 26 Nov 2026 17:50:41 +0100
+Subject: xen/mm: reorder page vs gfn release order in guest_remove_page()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The current order of put_page() and put_gfn() calls can lead to the removed
+page being freed before performing a p2m TLB flush, if the caller of
+guest_remove_page() doesn't hold a reference to the page being unhooked
+from the p2m.
+
+Invert the call order, so that the p2m is unlocked first, possibly carrying
+any deferred flushes, and the page is released afterwards.  This fixes the
+usage of guest_remove_page() in decrease_reservation(), that would
+otherwise free the pages before the p2m flush.
+
+Note there are calls to guest_remove_page() with the p2m lock already held;
+those are dealt with in separate changes.
+
+This is XSA-535 / CVE-2026-119781
+
+Fixes: 09fc40ed3054 ("x86/ept: defer the invalidation until the p2m lock is released")
+Fixes: e1604ea82700 ("x86/hap: Defer NPT P2M TLB flushes")
+Signed-off-by: Roger Pau Monné <roger@xenproject.org>
+Reviewed-by: Jan Beulich <jbeulich@suse.com>
+master commit: 6019959aecb1a78227c8773d7b0dccdc74a9f28b
+master date: 2026-11-26 17:26:00 +0100
+
+diff --git a/xen/common/memory.c b/xen/common/memory.c
+index 6c1ea6aae273..b161c7f817ca 100644
+--- a/xen/common/memory.c
++++ b/xen/common/memory.c
+@@ -297,7 +297,7 @@ out:
+ 
+ int guest_remove_page(struct domain *d, unsigned long gmfn)
+ {
+-    struct page_info *page;
++    struct page_info *page = NULL;
+ #ifdef CONFIG_X86
+     p2m_type_t p2mt;
+ #endif
+@@ -418,13 +418,19 @@ int guest_remove_page(struct domain *d, unsigned long gmfn)
+     if ( !rc && !is_domain_direct_mapped(d) )
+         put_page_alloc_ref(page);
+ 
+-    put_page(page);
+-
+ #ifdef CONFIG_X86
+  out_put_gfn:
+     put_gfn(d, gmfn);
+ #endif
+ 
++    /*
++     * Do the final put page after the p2m flush possibly done when putting the
++     * gfn.  Otherwise we risk freeing the page while there are stale p2m TLB
++     * entries.
++     */
++    if ( page )
++        put_page(page);
++
+     /*
+      * Filter out -ENOENT return values that aren't a result of an empty p2m
+      * entry.
