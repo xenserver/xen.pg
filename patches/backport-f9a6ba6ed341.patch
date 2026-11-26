@@ -1,0 +1,99 @@
+From f9a6ba6ed341fb80848a3d14f73d11aaed7ebe78 Mon Sep 17 00:00:00 2001
+From: Anandu Padinhare <Anandu.Padinhare@electrifex.com>
+Date: Thu, 26 Nov 2026 17:49:52 +0100
+Subject: EFI: avoid use-after-free when chaining config files
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+When following "chain=", efi_start() frees the buffer holding the
+current config file (if it was allocated) and only afterwards converts
+the chained file's name, which points into that buffer, with s2w().
+The section name, when taken from "default=", also points there and is
+used for the subsequent lookups in the chained file.
+
+read_file() may well get back the very pages just freed (as observed
+with OVMF), so the section name may end up referring to arbitrary text
+of the chained file, selecting the wrong section (or none).  With
+firmware overwriting freed memory (e.g. Ubuntu's OVMF 2025.11, which
+fills it with 0xAF), even the file name is garbage, and loading the
+chained file fails with "Open failed for ...: Invalid parameter".
+
+Convert the file name before freeing the buffer, and duplicate a
+section name taken from "default=" the first time round.  A
+configuration relying on the stale pointer happening to refer to the
+chained file's own "default=" value will now use the section named in
+the original file instead.
+
+Fixes: 81da4016bfeb ("x86-64/EFI: allow chaining of config files")
+Assisted-by: Claude
+Signed-off-by: Anandu Padinhare <Anandu.Padinhare@electrifex.com>
+Reviewed-by: Jan Beulich <jbeulich@suse.com>
+Acked-by: Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>
+master commit: b8348ac0fb7c9840af0a7bfade469e0837a46504
+master date: 2026-11-26 09:14:23 +0100
+
+diff --git a/xen/common/efi/boot.c b/xen/common/efi/boot.c
+index a150ecbf0901..f09e4bb78c57 100644
+--- a/xen/common/efi/boot.c
++++ b/xen/common/efi/boot.c
+@@ -285,6 +285,17 @@ static char *__init w2s(const union string *str)
+     return str->s;
+ }
+ 
++static char *__init _strdup(const char *s)
++{
++    size_t len = strlen(s) + 1;
++    void *ptr;
++
++    if ( efi_bs->AllocatePool(EfiLoaderData, len, &ptr) != EFI_SUCCESS )
++        return NULL;
++
++    return memcpy(ptr, s, len);
++}
++
+ static bool __init match_guid(const EFI_GUID *guid1, const EFI_GUID *guid2)
+ {
+     return guid1->Data1 == guid2->Data1 &&
+@@ -1533,6 +1544,7 @@ void EFIAPI __init noreturn efi_start(EFI_HANDLE ImageHandle,
+         EFI_FILE_HANDLE dir_handle = NULL;
+         EFI_HANDLE gop_handle;
+         UINTN depth, cols, rows;
++        bool section_in_cfg = false;
+ 
+         cols = rows = depth = 0;
+ 
+@@ -1574,7 +1586,10 @@ void EFIAPI __init noreturn efi_start(EFI_HANDLE ImageHandle,
+         if ( section.w )
+             w2s(&section);
+         else
++        {
+             section.s = get_value(&cfg, "global", "default");
++            section_in_cfg = true;
++        }
+ 
+         for ( ; ; )
+         {
+@@ -1584,9 +1599,21 @@ void EFIAPI __init noreturn efi_start(EFI_HANDLE ImageHandle,
+             name.s = get_value(&cfg, "global", "chain");
+             if ( !name.s )
+                 break;
++            /*
++             * name.s, and section.s if it was taken from "default=", point
++             * into the buffer freed below.  Copy them before freeing it.
++             */
++            name.w = s2w(&name);
++            if ( section_in_cfg && section.s )
++            {
++                section.s = _strdup(section.s);
++                if ( !section.s )
++                    blexit(L"Unable to allocate string buffer");
++            }
++            section_in_cfg = false;
+             free_cfg();
+             ensure_dir_handle(loaded_image, &dir_handle, &file_name);
+-            if ( !read_file(dir_handle, s2w(&name), &cfg, NULL) )
++            if ( !read_file(dir_handle, name.w, &cfg, NULL) )
+             {
+                 PrintStr(L"Chained configuration file '");
+                 PrintStr(name.w);
