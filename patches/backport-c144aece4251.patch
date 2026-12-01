@@ -1,0 +1,71 @@
+From c144aece4251a1f478726d354fae6d26b6b0a70e Mon Sep 17 00:00:00 2001
+From: Frediano Ziglio <frediano.ziglio@citrix.com>
+Date: Wed, 15 Jul 2026 07:22:06 +0100
+Subject: x86/efi: Split .init section to satisfy Microsoft UEFI signing
+ requirements
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Since 2022, Microsoft require that sections are not both writable and
+executable, in order to be able to apply W^X restrictions.
+
+Xen specifies SectionAlignment=2M, which technically requires that all
+sections have such alignment.  For now, only separate code and data sections
+in this way.  This is good enough to get an OVMF-based StrictNX test working
+in CI.
+
+In the long term Xen needs to be reworked to use SectionAlignment=4k, which
+will allow us to become fully compliant without more than doubling the size of
+Xen in memory.
+
+This undoes the merging introduced in commit 1308f0170c1f ("x86/EFI: warn
+about r/o sections requiring relocations") by fixing the underlying problem a
+different way: by having Xen not write into read-only sections.
+
+Link: https://techcommunity.microsoft.com/blog/hardware-dev-center/updated-microsoft-uefi-signing-requirements/1062916
+Signed-off-by: Frediano Ziglio <frediano.ziglio@citrix.com>
+Acked-by: Marek Marczykowski-Górecki <marmarek@invisiblethingslab.com>
+Acked-by: Jan Beulich <jbeulich@suse.com>
+Signed-off-by: Andrew Cooper <andrew.cooper3@citrix.com>
+
+diff --git a/xen/arch/x86/xen.lds.S b/xen/arch/x86/xen.lds.S
+index 8675010b39e6..e25863f3312b 100644
+--- a/xen/arch/x86/xen.lds.S
++++ b/xen/arch/x86/xen.lds.S
+@@ -192,11 +192,7 @@ SECTIONS
+   __2M_init_start = .;         /* Start of 2M superpages, mapped RWX (boot only). */
+   . = ALIGN(PAGE_SIZE);             /* Init code and data */
+   __init_begin = .;
+-#ifdef EFI /* EFI wants to merge all of .init.*  ELF doesn't. */
+-  DECL_SECTION(.init) {
+-#else
+   DECL_SECTION(.init.text) {
+-#endif
+        _sinittext = .;
+        *(.init.multiboot)
+        *(.init.text)
+@@ -212,12 +208,19 @@ SECTIONS
+         */
+        *(.altinstr_replacement)
+ 
+-#ifdef EFI /* EFI wants to merge all of .init.*  ELF doesn't. */
+-       . = ALIGN(SMP_CACHE_BYTES);
+-#else
+   } PHDR(text)
+-  DECL_SECTION(.init.data) {
++
++#ifdef EFI
++  /*
++   * Xen.efi specifies SectionAlignment=2M, allowing it to be constructed with
++   * superpages.  StrictNX requires code sections to be non-writable, so
++   * .init.data must not share the same superpage.
++   *
++   * TODO: Rework Xen to use SectionAlignment=4k.
++   */
++  . = ALIGN(SECTION_ALIGN);
+ #endif
++  DECL_SECTION(.init.data) {
+        *(.init.bss.stack_aligned)
+        *(.init.data.page_aligned)
+ 
