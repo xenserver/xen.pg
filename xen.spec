@@ -5,7 +5,7 @@
 
 # Hypervisor release.  Should match the tag in the repository and would be in
 # the Release field if it weren't for the %%{xsrel} automagic.
-%global hv_rel 8
+%global hv_rel 9
 
 # Full hash from the HEAD commit of this repo during processing, usually
 # provided by the environment.  Default to ??? if not set.
@@ -884,6 +884,21 @@ fi
 %{?_cov_results_package}
 
 %changelog
+* Tue Dec 15 2026 Andrew Cooper <andrew.cooper3@citrix.com> - 4.17.7-9
+- Fixes for:
+  - XSA-534 CVE-2026-142561
+  - XSA-536 CVE-2026-119784
+  - XSA-537 CVE-2026-119786
+  - XSA-538 CVE-2026-119787
+  - XSA-539 CVE-2026-119788
+  - XSA-540 CVE-2026-142560
+  - XSA-542 CVE-2026-142563
+  - XSA-543 CVE-2026-142564
+  - XSA-548 CVE-2026-142565
+  - XSA-549 CVE-2026-142566
+  - XSA-550 CVE-2026-142567
+  - XSA-551 CVE-2026-142568
+
 * Thu Nov 26 2026 Andrew Cooper <andrew.cooper3@citrix.com> - 4.17.7-8
 - Fix for XSA-535 CVE-2026-119781 CVE-2026-119782 CVE-2026-119783
 
